@@ -437,6 +437,7 @@
     <button class="tab" data-view="tracks">Tracks</button>
     <button class="tab" data-view="artists">Artists</button>
     <button class="tab" data-view="albums">Albums</button>
+    <button class="tab" data-view="genres" hidden>Genres</button>
     <button class="tab" data-view="race" hidden>Replay race</button>
   </div>
   <div class="tabs subtabs" id="subtabs" hidden></div>
@@ -450,6 +451,8 @@
   <div class="chart" id="statsview" hidden></div>
   <div class="chart" id="artistsdyn" hidden></div>
   <div class="chart" id="albumlist" hidden></div>
+  <div class="chart" id="genresview" hidden></div>
+  <div class="chart" id="genrelineview" hidden></div>
   <div class="chart" id="chart"></div>
   <div class="chart" id="raceview" hidden>
     <div class="race-actions">
@@ -725,6 +728,8 @@ if (D.general) {
   const statsview = document.getElementById('statsview');
   const artistsdyn = document.getElementById('artistsdyn');
   const albumlist = document.getElementById('albumlist');
+  const genresview = document.getElementById('genresview');
+  const genrelineview = document.getElementById('genrelineview');
   const viewdesc = document.getElementById('viewdesc');
   if (D.hide_subtitle) viewdesc.style.display = 'none';
   tabs.hidden = false;
@@ -961,6 +966,270 @@ if (D.general) {
     statsview.scrollIntoView({ block: 'start' });
   }
 
+  // ----- Genres -----
+  let gpage = 0, genreSel = null;
+  function buildGenres() {
+    const map = new Map();
+    (D.general.artists || []).forEach(a => {
+      if (!a.genre) return;
+      const g = a.genre.split(',')[0].trim();
+      if (!g) return;
+      let e = map.get(g);
+      if (!e) { e = { name: g, plays: 0, artists: [] }; map.set(g, e); }
+      e.plays += a.plays;
+      e.artists.push({ name: a.name, plays: a.plays });
+    });
+    const list = [...map.values()];
+    const byPlays = (x, y) => (y.plays - x.plays) || x.name.localeCompare(y.name);
+    list.forEach(e => e.artists.sort(byPlays));
+    list.sort(byPlays);
+    return list;
+  }
+  const genres = buildGenres();
+  if (genres.length) {
+    document.querySelector('.tab[data-view="genres"]').hidden = false;
+  }
+  function renderGenres() {
+    genresview.innerHTML = '';
+    if (!genreSel) {
+      const start = gpage * PAGE;
+      const pages = Math.max(1, Math.ceil(genres.length / PAGE));
+      genres.slice(start, start + PAGE).forEach(g => {
+        const row = document.createElement('div');
+        row.className = 'gs-row click';
+        row.appendChild(span('gs-name', g.name));
+        row.appendChild(span('gs-plays', g.plays));
+        row.addEventListener('click', () => { genreSel = g; renderGenres(); });
+        genresview.appendChild(row);
+      });
+      genresview.appendChild(pager(start, genres.length, 'genres', gpage, pages,
+        () => { gpage--; renderGenres(); },
+        () => { gpage++; renderGenres(); }));
+    } else {
+      const head = document.createElement('div');
+      head.className = 'gs-head';
+      const back = document.createElement('button');
+      back.className = 'gs-back';
+      back.textContent = '← All genres';
+      back.addEventListener('click', () => { genreSel = null; renderGenres(); });
+      head.appendChild(back);
+      head.appendChild(span('gs-title', genreSel.name));
+      head.appendChild(span('gs-sub', genreSel.plays + ' plays · ' +
+        genreSel.artists.length + ' artists'));
+      genresview.appendChild(head);
+      genreSel.artists.forEach(a => {
+        const row = document.createElement('div');
+        row.className = 'gs-row click';
+        row.appendChild(span('gs-name', a.name));
+        row.appendChild(span('gs-plays', a.plays));
+        genresview.appendChild(row);
+      });
+    }
+    genresview.scrollIntoView({ block: 'start' });
+  }
+
+  // ----- Genres timeline -----
+  // Монотонная кубическая интерполяция (Fritsch–Carlson) — плавные линии без
+  // overshoot. startWithM=false продолжает путь командой L (для нижней границы).
+  function smoothPathFromPoints(pts, startWithM) {
+    const n = pts.length;
+    if (!n) return '';
+    if (n === 1) return (startWithM ? 'M ' : 'L ') + pts[0][0] + ' ' + pts[0][1] + ' ';
+    const dx = [], dy = [], m = [];
+    for (let i = 0; i < n - 1; i++) {
+      dx[i] = pts[i + 1][0] - pts[i][0];
+      dy[i] = pts[i + 1][1] - pts[i][1];
+      m[i] = dy[i] / dx[i];
+    }
+    const t = new Array(n);
+    t[0] = m[0];
+    t[n - 1] = m[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      if (m[i - 1] * m[i] <= 0) t[i] = 0;
+      else t[i] = (m[i - 1] + m[i]) / 2;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (m[i] === 0) { t[i] = 0; t[i + 1] = 0; }
+      else {
+        const a = t[i] / m[i], b = t[i + 1] / m[i];
+        const s = a * a + b * b;
+        if (s > 9) {
+          const tau = 3 / Math.sqrt(s);
+          t[i] = tau * a * m[i];
+          t[i + 1] = tau * b * m[i];
+        }
+      }
+    }
+    let d = (startWithM ? 'M ' : 'L ') + pts[0][0] + ' ' + pts[0][1] + ' ';
+    for (let i = 0; i < n - 1; i++) {
+      const h = dx[i];
+      const c1x = pts[i][0] + h / 3, c1y = pts[i][1] + t[i] * h / 3;
+      const c2x = pts[i + 1][0] - h / 3, c2y = pts[i + 1][1] - t[i + 1] * h / 3;
+      d += 'C ' + c1x + ' ' + c1y + ', ' + c2x + ' ' + c2y + ', ' +
+           pts[i + 1][0] + ' ' + pts[i + 1][1] + ' ';
+    }
+    return d;
+  }
+
+  function renderGenreTimeline() {
+    genrelineview.innerHTML = '';
+    const tl = D.genre_timeline;
+    if (!tl || !tl.months.length) {
+      genrelineview.textContent = 'No genre data';
+      return;
+    }
+    const months = tl.months, names = tl.genres, series = tl.series;
+    const n = months.length;
+    const PALETTE = ['#6a9955', '#c97a7a', '#6f8fd0', '#c9b46a', '#9a7ac9',
+                     '#c98a6a', '#6ac9b2', '#c96aa8', '#8ac96a', '#6a9ac9'];
+
+    // Порядок слоёв: по абсолютным прослушиваниям за весь период (desc) — самый
+    // популярный всегда внизу.
+    const order = names.map((name, si) => ({
+      si, name,
+      total: (tl.totals && tl.totals[si]) || 0
+    })).sort((a, b) => b.total - a.total);
+
+    const W = 960, H = 360, mL = 12, mR = 12, mT = 10, mB = 26;
+    const pw = W - mL - mR, ph = H - mT - mB;
+    const x = i => n === 1 ? mL + pw / 2 : mL + i / (n - 1) * pw;
+    const y = v => mT + (1 - v / 100) * ph;  // 0..100%
+
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('width', '100%');
+
+    months.forEach((m, i) => {
+      const year = m.slice(0, 4);
+      if (i > 0 && months[i - 1].slice(0, 4) === year) return;
+      const t = document.createElementNS(SVGNS, 'text');
+      t.setAttribute('x', x(i)); t.setAttribute('y', H - 8);
+      t.setAttribute('text-anchor', 'middle');
+      t.setAttribute('font-size', '10');
+      t.style.fill = 'var(--muted)';
+      t.textContent = year;
+      svg.appendChild(t);
+    });
+
+    // Кумулятивные суммы долей по слоям (снизу вверх); null — месяц без данных.
+    const cum = order.map((_, j) => months.map((_, m) => {
+      if (series[order[0].si][m] == null) return null;
+      let s = 0;
+      for (let k = 0; k <= j; k++) s += (series[order[k].si][m] || 0);
+      return s;
+    }));
+
+    order.forEach((o, j) => {
+      const top = cum[j];
+      const bottom = j === 0 ? months.map(() => 0) : cum[j - 1];
+      let d = '';
+      let s = -1;
+      for (let i = 0; i <= n; i++) {
+        const ok = i < n && top[i] != null;
+        if (ok && s === -1) s = i;
+        if (!ok && s !== -1) {
+          const e = i - 1;
+          const topPts = [], botPts = [];
+          for (let m = s; m <= e; m++) topPts.push([x(m), y(top[m])]);
+          for (let m = e; m >= s; m--) botPts.push([x(m), y(bottom[m])]);
+          d += smoothPathFromPoints(topPts, true);
+          d += 'L ' + x(e) + ' ' + y(bottom[e]) + ' ';
+          d += smoothPathFromPoints(botPts.slice(1), false);
+          d += 'Z ';
+          s = -1;
+        }
+      }
+      if (!d) return;
+      const path = document.createElementNS(SVGNS, 'path');
+      path.setAttribute('d', d);
+      path.style.fill = PALETTE[j % PALETTE.length];
+      path.setAttribute('opacity', '0.85');
+      svg.appendChild(path);
+    });
+
+    const hoverLine = document.createElementNS(SVGNS, 'line');
+    hoverLine.style.stroke = 'var(--muted)';
+    hoverLine.setAttribute('stroke-width', '1');
+    hoverLine.setAttribute('stroke-dasharray', '3 3');
+    hoverLine.style.display = 'none';
+    svg.appendChild(hoverLine);
+
+    function buildGenreTip(i, e) {
+      tooltip.innerHTML = '';
+      const h = document.createElement('div');
+      h.className = 'tt-artist';
+      h.textContent = months[i];
+      tooltip.appendChild(h);
+      const total = tl.month_totals ? tl.month_totals[i] : null;
+      if (total != null) {
+        const th = document.createElement('div');
+        th.style.fontSize = '12px';
+        th.style.color = 'var(--muted)';
+        th.style.marginBottom = '4px';
+        th.textContent = total + ' plays';
+        tooltip.appendChild(th);
+      }
+      const list = document.createElement('div');
+      list.className = 'tt-list';
+      const rows = [];
+      for (let j = order.length - 1; j >= 0; j--) {
+        const o = order[j];
+        const c = tl.counts ? tl.counts[o.si][i] : null;
+        if (c == null || c === 0) continue;
+        rows.push({ name: o.name, c, color: PALETTE[j % PALETTE.length] });
+      }
+      rows.forEach(r => {
+        const row = document.createElement('div');
+        row.className = 'tt-album';
+        const sw = document.createElement('span');
+        sw.className = 'tt-name';
+        sw.style.display = 'inline-flex';
+        sw.style.alignItems = 'center';
+        sw.style.gap = '6px';
+        const dot = document.createElement('span');
+        dot.style.width = '8px';
+        dot.style.height = '8px';
+        dot.style.borderRadius = '50%';
+        dot.style.background = r.color;
+        dot.style.display = 'inline-block';
+        sw.appendChild(dot);
+        sw.appendChild(document.createTextNode(r.name));
+        const pl = document.createElement('span');
+        pl.className = 'tt-plays';
+        pl.textContent = r.c;
+        row.appendChild(sw);
+        row.appendChild(pl);
+        list.appendChild(row);
+      });
+      tooltip.appendChild(list);
+      tooltip.style.display = 'block';
+      moveTip(e);
+    }
+
+    const overlay = document.createElementNS(SVGNS, 'rect');
+    overlay.setAttribute('x', mL); overlay.setAttribute('y', mT);
+    overlay.setAttribute('width', pw); overlay.setAttribute('height', ph);
+    overlay.setAttribute('fill', 'transparent');
+    overlay.addEventListener('mousemove', e => {
+      const r = svg.getBoundingClientRect();
+      const px = (e.clientX - r.left) * (W / r.width);
+      let i = Math.round((px - mL) / pw * (n - 1));
+      i = Math.max(0, Math.min(n - 1, i));
+      hoverLine.setAttribute('x1', x(i)); hoverLine.setAttribute('x2', x(i));
+      hoverLine.setAttribute('y1', mT); hoverLine.setAttribute('y2', mT + ph);
+      hoverLine.style.display = '';
+      buildGenreTip(i, e);
+    });
+    overlay.addEventListener('mouseleave', () => {
+      hoverLine.style.display = 'none';
+      hideTip();
+    });
+    svg.appendChild(overlay);
+
+    genrelineview.appendChild(svg);
+    genrelineview.scrollIntoView({ block: 'start' });
+  }
+
   // ----- Tracks dynamics -----
   let tdpage = 0;
   function renderTrackDyn() {
@@ -1139,12 +1408,21 @@ if (D.general) {
       },
       panes: { list: albumlist, year: chart },
       render: { list: renderAlbumList, year: () => {} }
+    },
+    genres: {
+      tabs: [['all', 'All'], ['timeline', 'Timeline']],
+      desc: {
+        all: 'Most played genres (primary genre per artist). Click a genre to see its artists.',
+        timeline: 'Top10 genres timeline'
+      },
+      panes: { all: genresview, timeline: genrelineview },
+      render: { all: renderGenres, timeline: renderGenreTimeline }
     }
   };
   const subState = { general: 'all', tracks: 'all', artists: 'all',
-                     albums: 'list' };
+                     albums: 'list', genres: 'all' };
   const ALLPANES = [generalview, tracksview, tracksdyn, discdays, statsview,
-                    artistsdyn, albumlist, chart];
+                    artistsdyn, albumlist, genresview, genrelineview, chart];
 
   function showSub(v, key) {
     subState[v] = key;
@@ -1154,7 +1432,7 @@ if (D.general) {
     ALLPANES.forEach(p => { p.hidden = true; });
     cfg.panes[key].hidden = false;
     if (D.hide_subtitle) {
-      if (key === 'dynamics' || key === 'discovery') {
+      if (key === 'dynamics' || key === 'discovery' || key === 'timeline') {
         viewdesc.style.display = '';
         viewdesc.textContent = cfg.desc[key];
       } else {

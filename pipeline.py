@@ -596,7 +596,7 @@ def step_enrich_musicbrainz(conn):
 
 
 MB_USER_AGENT = "MusicDiary/1.0 (https://github.com/SimeonStylites/musicdiary)"
-MB_PAUSE = 1.5
+MB_PAUSE = 3.0
 MB_FAIL = object()
 _mb_last = [0.0]
 
@@ -947,6 +947,82 @@ def step_generate_dashboard(conn=None):
     art_plays = {a: sum(x["plays"] for x in lst) for a, lst in gen.items()}
     top_artist = max(art_plays, key=lambda a: (art_plays[a], a.lower()))
 
+    # Жанры по месяцам: primary-жанр артиста (первый из списка), каждый
+    # артист — ровно один жанр. Доли считаются среди топ-10 жанров, сумма = 100%.
+    month_total = {}
+    month_genre = {}
+    for e in events:
+        m = e["ts"].strftime("%Y-%m")
+        month_total[m] = month_total.get(m, 0) + 1
+        gs = genres.get(e["artist_name"])
+        if not gs:
+            continue
+        g = gs.split(",")[0].strip()
+        if not g:
+            continue
+        d = month_genre.setdefault(m, {})
+        d[g] = d.get(g, 0) + 1
+
+    genre_totals = {}
+    for mg in month_genre.values():
+        for g, c in mg.items():
+            genre_totals[g] = genre_totals.get(g, 0) + c
+    top_genres = [g for g, _ in sorted(genre_totals.items(),
+                                       key=lambda kv: (-kv[1], kv[0]))[:10]]
+
+    month_keys = sorted(month_total)
+    months = []
+    if month_keys:
+        first = datetime.strptime(month_keys[0], "%Y-%m")
+        last = datetime.strptime(month_keys[-1], "%Y-%m")
+        y, mo = first.year, first.month
+        while (y, mo) <= (last.year, last.month):
+            months.append(f"{y:04d}-{mo:02d}")
+            mo += 1
+            if mo > 12:
+                mo, y = 1, y + 1
+
+    # Нормируем к максимуму по месяцам: высота столбика месяца пропорциональна
+    # числу прослушиваний топ-10 жанров в этом месяце.
+    totals = {m: sum(d.get(g, 0) for g in top_genres)
+              for m, d in month_genre.items()}
+    max_total = max(totals.values(), default=0)
+    genre_series = []
+    for g in top_genres:
+        row = []
+        for m in months:
+            if m not in month_total:  # месяц без событий — разрыв
+                row.append(None)
+                continue
+            c = month_genre.get(m, {}).get(g, 0)
+            row.append(round(c / max_total * 100, 2) if max_total else 0)
+        genre_series.append(row)
+
+    month_totals = []
+    genre_counts = []
+    for m in months:
+        if m not in month_total:
+            month_totals.append(None)
+        else:
+            month_totals.append(sum(month_genre.get(m, {}).get(g, 0) for g in top_genres))
+    for g in top_genres:
+        row = []
+        for m in months:
+            if m not in month_total:
+                row.append(None)
+            else:
+                row.append(month_genre.get(m, {}).get(g, 0))
+        genre_counts.append(row)
+
+    genre_timeline = {
+        "months": months,
+        "genres": top_genres,
+        "series": genre_series,
+        "totals": [genre_totals[g] for g in top_genres],
+        "month_totals": month_totals,
+        "counts": genre_counts,
+    }
+
     data = {
         "years": years,
         "plays_by_year": {str(k): int(v) for k, v in plays_by_year.items()},
@@ -960,6 +1036,7 @@ def step_generate_dashboard(conn=None):
               "genre": genres.get(a)}
              for a, lst in gen.items()),
             key=lambda x: (-x["plays"], x["name"].lower()))},
+        "genre_timeline": genre_timeline,
         "tracks": top_tracks,
         "race": race_frames(events, 120),
         "full_albums": full_albums,
