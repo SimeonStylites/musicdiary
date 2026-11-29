@@ -878,12 +878,13 @@ if (D.general) {
     (D.track_dynamics || []).forEach(t => {
       if (t.plays < DISCOVERY_MIN_PLAYS) return;
       const day = fmtDate(t.first);
-      const d = byday[day] || (byday[day] = { day: day, total: 0, tracks: [] });
+      const d = byday[day] || (byday[day] = { day: day, ts: t.first, total: 0, tracks: [] });
+      if (t.first < d.ts) d.ts = t.first;
       d.total += t.plays;
       d.tracks.push(t);
     });
     const all = Object.values(byday).sort((a, b) =>
-      b.total - a.total || (a.day < b.day ? -1 : 1));
+      b.total - a.total || (a.ts - b.ts));
     const start = ddpage * PAGE;
     const pages = Math.max(1, Math.ceil(all.length / PAGE));
     all.slice(start, start + PAGE).forEach(d => {
@@ -1280,9 +1281,11 @@ if (D.general) {
   const SPAN = Math.max(1, T1 - T0);
   const pos = ts => (ts - T0) / SPAN * 100;
   const pad2 = n => String(n).padStart(2, '0');
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
+                  'July', 'August', 'September', 'October', 'November', 'December'];
   const fmtDate = ts => {
     const d = new Date(ts * 1000);
-    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+    return MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
   };
   const mkdiv = (cls, txt) => {
     const e = document.createElement('div');
