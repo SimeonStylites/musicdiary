@@ -598,6 +598,15 @@ def step_enrich_musicbrainz(conn):
 MB_USER_AGENT = "MusicDiary/1.0 (https://github.com/SimeonStylites/musicdiary)"
 MB_PAUSE = 3.0
 MB_FAIL = object()
+# Нежанровые теги — отбрасываем, если приходится брать primary из tags.
+MB_STOP_TAGS = {
+    "male vocalist", "female vocalist", "male vocalists", "female vocalists",
+    "russian", "american", "british", "english", "canadian", "australian",
+    "german", "french", "italian", "japanese", "ukrainian", "european",
+    "00s", "90s", "80s", "70s", "60s", "2000s", "1990s", "1980s", "1970s",
+    "seen live", "favorite", "favourite", "awesome", "love", "all",
+    "warp", "sillyname", "rock and indie", "band", "singer-songwriter",
+}
 _mb_last = [0.0]
 
 
@@ -659,14 +668,24 @@ def search_artist_mbid(artist_name):
 
 
 def get_artist_genres(artist_mbid):
-    """Жанры артиста из MusicBrainz. Список пуст, если жанров нет; MB_FAIL при сбое сети."""
+    """Жанры артиста из MusicBrainz: primary (по count) первым, остальные по count.
+    Если genres пусто — топ-tag (с фильтром шума). Пусто/[] если ничего нет; MB_FAIL при сбое."""
     data = _mb_get_json(
         f"https://musicbrainz.org/ws/2/artist/{artist_mbid}",
-        {"inc": "genres", "fmt": "json"},
+        {"inc": "genres+tags", "fmt": "json"},
     )
     if data is MB_FAIL:
         return MB_FAIL
-    return [g["name"] for g in (data.get("genres") or []) if g.get("name")]
+    genres = [(g["name"], g.get("count") or 0) for g in (data.get("genres") or []) if g.get("name")]
+    if genres:
+        ordered = sorted(genres, key=lambda kv: (-kv[1], kv[0].lower()))
+        return [n for n, _ in ordered]
+    tags = [(t["name"], t.get("count") or 0) for t in (data.get("tags") or []) if t.get("name")]
+    tags = [(n, c) for n, c in tags if n.lower() not in MB_STOP_TAGS]
+    if tags:
+        ordered = sorted(tags, key=lambda kv: (-kv[1], kv[0].lower()))
+        return [n for n, _ in ordered]
+    return []
 
 
 def step_enrich_genres(conn):
