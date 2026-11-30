@@ -4,6 +4,9 @@ import os
 import sqlite3
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from collections import Counter
 from datetime import datetime, timedelta
@@ -30,6 +33,18 @@ COOLDOWN_HOURS = 24
 MIN_TRACK_PLAYS = 10
 ARTIST_DYN_N = 100
 TRACK_DYN_N = 25
+
+GENRE_MAP = os.environ.get("YMM_GENRE_MAP", r"E:\spotify_parquet\genre_map.sqlite3")
+MB_UA = "yourmusicmetrics/1.0 ( https://yourmusicmetrics.xyz )"
+MB_PAUSE = 1.5  # секунд между запросами к MusicBrainz
+MB_STOP_TAGS = {
+    "male vocalist", "female vocalist", "male vocalists", "female vocalists",
+    "russian", "american", "british", "english", "canadian", "australian",
+    "german", "french", "italian", "japanese", "ukrainian", "european",
+    "00s", "90s", "80s", "70s", "60s", "2000s", "1990s", "1980s", "1970s",
+    "seen live", "favorite", "favourite", "awesome", "love", "all",
+    "warp", "sillyname", "rock and indie", "band", "singer-songwriter",
+}
 
 
 def load_upload(upload_bytes, filename):
@@ -164,6 +179,107 @@ def _read_bridge(track_ids):
             rows.append((tid, sid, info[0], info[1]))
     return pd.DataFrame(
         rows, columns=["track_id", "sid", "release_date", "total_tracks"])
+
+
+def _normalize_name(name):
+    return (name or "").strip().lower()
+
+
+def _read_genres(names):
+    """name → primary genre из genre_map.sqlite3 (по нормализованному имени)."""
+    if not names:
+        return {}
+    con = sqlite3.connect(GENRE_MAP, timeout=30)
+    con.execute("CREATE TABLE IF NOT EXISTS artist_genres "
+                "(name TEXT PRIMARY KEY, genre TEXT NOT NULL)")
+    out = {}
+    CH = 500
+    for i in range(0, len(names), CH):
+        batch = names[i:i + CH]
+        q = "SELECT name, genre FROM artist_genres WHERE name IN (%s)" % \
+            ",".join("?" * len(batch))
+        out.update(con.execute(q, batch).fetchall())
+    con.close()
+    return out
+
+
+def _mb_get_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": MB_UA})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504):
+                time.sleep(5 + 5 * attempt)
+                continue
+            return None
+        except Exception:
+            time.sleep(2)
+    return None
+
+
+def _mb_genre(name):
+    """Primary-жанр артиста из MusicBrainz (по count), fallback — топ-tag. None если нет."""
+    q = urllib.parse.quote(name)
+    data = _mb_get_json(
+        f"https://musicbrainz.org/ws/2/artist?query={q}&fmt=json&limit=5")
+    if not data:
+        return None
+    mbid = None
+    for art in data.get("artists") or []:
+        if _normalize_name(art.get("name", "")) == _normalize_name(name):
+            mbid = art.get("id")
+            break
+    if not mbid:
+        return None
+    detail = _mb_get_json(
+        f"https://musicbrainz.org/ws/2/artist/{mbid}?inc=genres+tags&fmt=json")
+    if not detail:
+        return None
+    genres = [(g["name"], g.get("count") or 0)
+              for g in (detail.get("genres") or []) if g.get("name")]
+    if genres:
+        ordered = sorted(genres, key=lambda kv: (-kv[1], kv[0].lower()))
+        return ordered[0][0]
+    tags = [(t["name"], t.get("count") or 0)
+            for t in (detail.get("tags") or []) if t.get("name")]
+    tags = [(n, c) for n, c in tags if n.lower() not in MB_STOP_TAGS]
+    if tags:
+        ordered = sorted(tags, key=lambda kv: (-kv[1], kv[0].lower()))
+        return ordered[0][0]
+    return None
+
+
+def _backfill_genres(names):
+    """Фоновая догонка жанров для артистов, которых нет в genre_map."""
+    names = list(dict.fromkeys(names))
+    if not names:
+        return
+    con = sqlite3.connect(GENRE_MAP, timeout=30)
+    con.execute("CREATE TABLE IF NOT EXISTS artist_genres "
+                "(name TEXT PRIMARY KEY, genre TEXT NOT NULL)")
+    added = 0
+    for name in names:
+        key = _normalize_name(name)
+        if con.execute("SELECT 1 FROM artist_genres WHERE name=?",
+                       (key,)).fetchone():
+            continue
+        genre = _mb_genre(name)
+        if genre:
+            con.execute(
+                "INSERT OR REPLACE INTO artist_genres (name, genre) VALUES (?, ?)",
+                (key, genre))
+            added += 1
+        time.sleep(MB_PAUSE)
+    con.commit()
+    con.close()
+    if added:
+        try:
+            print(f"[genres] backfilled {added} of {len(names)}",
+                  file=sys.stderr)
+        except Exception:
+            pass
 
 
 def normalize_release_date(date_str):
@@ -588,6 +704,73 @@ def analyze(events, use_api=True):
                 key=lambda x: (-x["plays"], x["name"].lower()))
         track_artist_year_tracks[a] = tayt
 
+    # Жанры: primary из genre_map по имени; артисты без жанра — в no_genre.
+    artist_names = list({e["artist_name"] for e in events})
+    genre_by_name = _read_genres([_normalize_name(n) for n in artist_names])
+    no_genre = [n for n in artist_names
+                if _normalize_name(n) not in genre_by_name]
+
+    genre_month = {}
+    for e in events:
+        g = genre_by_name.get(_normalize_name(e["artist_name"]))
+        if not g:
+            continue
+        m = e["ts"].strftime("%Y-%m")
+        d = genre_month.setdefault(m, {})
+        d[g] = d.get(g, 0) + 1
+    genre_totals = {}
+    for d in genre_month.values():
+        for g, c in d.items():
+            genre_totals[g] = genre_totals.get(g, 0) + c
+    top_genres = [g for g, _ in sorted(genre_totals.items(),
+                                       key=lambda kv: (-kv[1], kv[0]))[:10]]
+    month_keys = sorted(genre_month)
+    months = []
+    if month_keys:
+        first = datetime.strptime(month_keys[0], "%Y-%m")
+        last = datetime.strptime(month_keys[-1], "%Y-%m")
+        y, mo = first.year, first.month
+        while (y, mo) <= (last.year, last.month):
+            months.append(f"{y:04d}-{mo:02d}")
+            mo += 1
+            if mo > 12:
+                mo, y = 1, y + 1
+    max_total = max((sum(d.get(g, 0) for g in top_genres)
+                     for d in genre_month.values()), default=0)
+    genre_series = []
+    for g in top_genres:
+        row = []
+        for m in months:
+            d = genre_month.get(m)
+            if d is None:
+                row.append(None)
+                continue
+            c = d.get(g, 0)
+            row.append(round(c / max_total * 100, 2) if max_total else 0)
+        genre_series.append(row)
+    month_totals = []
+    genre_counts = []
+    for m in months:
+        d = genre_month.get(m)
+        if d is None:
+            month_totals.append(None)
+        else:
+            month_totals.append(sum(d.get(g, 0) for g in top_genres))
+    for g in top_genres:
+        row = []
+        for m in months:
+            d = genre_month.get(m)
+            row.append(d.get(g, 0) if d else None)
+        genre_counts.append(row)
+    genre_timeline = {
+        "months": months,
+        "genres": top_genres,
+        "series": genre_series,
+        "totals": [genre_totals[g] for g in top_genres],
+        "month_totals": month_totals,
+        "counts": genre_counts,
+    }
+
     data = {
         "title": "Your Music Metrics",
         "note": note,
@@ -601,9 +784,11 @@ def analyze(events, use_api=True):
                                for a in artists},
         "artist_totals": {a: int(artists[a]["total"]) for a in artists},
         "general": {"artists": sorted(
-            ({"name": a, "plays": sum(x["plays"] for x in lst), "albums": lst}
+            ({"name": a, "plays": sum(x["plays"] for x in lst), "albums": lst,
+              "genre": genre_by_name.get(_normalize_name(a))}
              for a, lst in gen.items()),
             key=lambda x: (-x["plays"], x["name"].lower()))},
+        "genre_timeline": genre_timeline,
         "tracks": top_tracks,
         "full_albums": full_list,
         "track_years": track_years,
@@ -643,7 +828,8 @@ def analyze(events, use_api=True):
         },
     }
     return {"data": data, "events": len(events), "albums": len(albums),
-            "artists": len(artists), "missing": len(missing), "note": note}
+            "artists": len(artists), "missing": len(missing), "note": note,
+            "no_genre": no_genre}
 
 
 def render_dashboard(data):

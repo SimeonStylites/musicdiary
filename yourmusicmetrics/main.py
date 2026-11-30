@@ -2,7 +2,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -129,5 +129,9 @@ async def analyze(request: Request, files: list[UploadFile] = File(...), fmt: st
         yield ev("render")
         html = analyzer.render_dashboard(result["data"])
         yield ev("done", html=html)
+        no_genre = result.get("no_genre") or []
+        if no_genre:
+            Thread(target=analyzer._backfill_genres, args=(no_genre,),
+                   daemon=True).start()
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
