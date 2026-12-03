@@ -1574,17 +1574,27 @@ if (D.general) {
       raceCtl = startRace();
     }
 
-    raceTab.hidden = false;
-    SUBCFG.race = {
-      tabs: [],
-      desc: { all: 'How your top 10 most played tracks evolved over time.' },
-      panes: { all: raceview },
-      render: { all: renderRace }
-    };
-    subState.race = 'all';
     ALLPANES.push(raceview);
     raceSkip.addEventListener('click', () => { if (raceCtl) raceCtl.finish(); });
     raceReplay.addEventListener('click', () => { if (raceCtl) raceCtl.stop(); raceCtl = startRace(); });
+
+    if (D.race_tab) {
+      // YMM: отдельная вкладка
+      raceTab.hidden = false;
+      SUBCFG.race = {
+        tabs: [],
+        desc: { all: 'How your top 10 most played tracks evolved over time.' },
+        panes: { all: raceview },
+        render: { all: renderRace }
+      };
+      subState.race = 'all';
+    } else {
+      // личный дашборд: подвкладка внутри Tracks
+      SUBCFG.tracks.tabs.push(['race', 'Race']);
+      SUBCFG.tracks.desc.race = 'How your top 10 most played tracks evolved over time.';
+      SUBCFG.tracks.panes.race = raceview;
+      SUBCFG.tracks.render.race = renderRace;
+    }
   }
 
   showView('general');

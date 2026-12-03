@@ -774,6 +774,7 @@ def analyze(events, use_api=True):
     data = {
         "title": "Your Music Metrics",
         "note": note,
+        "race_tab": True,
         "race": race_frames(events, 120),
         "years": years,
         "plays_by_year": {str(k): int(v) for k, v in by_year.items()},
