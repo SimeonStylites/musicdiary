@@ -189,7 +189,7 @@
   }
   .tooltip .tt-artist { font-weight: 700; font-size: 13px; margin-bottom: 2px; }
   .tooltip .tt-year { color: var(--muted); font-size: 11px; margin-bottom: 6px; }
-  .tooltip .tt-list { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+  .tooltip .tt-list { display: flex; flex-direction: column; gap: 3px; font-size: 12px; max-height: 320px; overflow-y: auto; }
   .tooltip .tt-album { display: flex; justify-content: space-between; gap: 12px; }
   .tooltip .tt-name { color: var(--text); }
   .tooltip .tt-plays { color: var(--green); font-variant-numeric: tabular-nums; }
@@ -517,6 +517,40 @@ function buildTooltip(a, y, plays, albums) {
   tooltip.appendChild(list);
 }
 
+function buildYearTip(y) {
+  tooltip.innerHTML = '';
+  const tYear = document.createElement('div');
+  tYear.className = 'tt-artist';
+  tYear.textContent = y;
+  const tSub = document.createElement('div');
+  tSub.className = 'tt-year';
+  tSub.textContent = (totals[y] || 0) + ' full album plays';
+  tooltip.appendChild(tYear);
+  tooltip.appendChild(tSub);
+  const list = document.createElement('div');
+  list.className = 'tt-list';
+  const arr = [];
+  D.artists.forEach(a => {
+    const v = (D.artist_year[a] || {})[y] || 0;
+    if (v) arr.push([a, v]);
+  });
+  arr.sort((x, z) => z[1] - x[1]);
+  arr.forEach(([a, v]) => {
+    const row = document.createElement('div');
+    row.className = 'tt-album';
+    const nm = document.createElement('span');
+    nm.className = 'tt-name';
+    nm.textContent = a;
+    const pl = document.createElement('span');
+    pl.className = 'tt-plays';
+    pl.textContent = v;
+    row.appendChild(nm);
+    row.appendChild(pl);
+    list.appendChild(row);
+  });
+  tooltip.appendChild(list);
+}
+
 function moveTip(e) {
   const w = tooltip.offsetWidth;
   let x = e.clientX + 16;
@@ -575,6 +609,14 @@ years.forEach(y => {
   });
   col.appendChild(val);
   col.appendChild(track);
+  col.addEventListener('mouseenter', (e) => {
+    if (document.body.classList.contains('hov')) return;
+    buildYearTip(y);
+    tooltip.style.display = 'block';
+    moveTip(e);
+  });
+  col.addEventListener('mousemove', moveTip);
+  col.addEventListener('mouseleave', hideTip);
   barsRow.appendChild(col);
   barCols.push({ col, val, track, share, year: y });
 });
@@ -1369,7 +1411,7 @@ if (D.general) {
   const SUBCFG = {
     general: {
       tabs: [],
-      desc: { all: 'Your listening at a glance.' },
+      desc: { all: '' },
       panes: { all: generalview },
       render: { all: renderGeneral }
     },
@@ -1378,13 +1420,8 @@ if (D.general) {
              ['dynamics', 'Dynamics'], ['discovery', 'Discovery days']],
       desc: {
         all: 'Most played tracks',
-        discovery: 'Days, when you discover your favourite tracks. ' +
-          'Under each day: tracks with ' + DISCOVERY_MIN_PLAYS +
-          '+ plays first heard that day.',
-        dynamics: D.dyn_label ? 'first ' + D.track_dyn_n + ' listenings' :
-          'Each line: first play (green dot) → ' + D.track_dyn_n +
-          'th play (white dot). Tracks with fewer than ' + D.track_dyn_n +
-          ' plays show only the first dot.'
+        discovery: 'Days, when you discover your favourite tracks.',
+        dynamics: 'First ' + D.track_dyn_n + ' listenings'
       },
       panes: { all: tracksview, dynamics: tracksdyn,
                discovery: discdays },
@@ -1395,10 +1432,7 @@ if (D.general) {
       tabs: [['all', 'All'], ['dynamics', 'Dynamics']],
       desc: {
         all: 'Most played artists',
-        dynamics: D.dyn_label ? 'first ' + D.artist_dyn_n + ' listenings' :
-          'Each line: first play (green dot) → ' + D.artist_dyn_n +
-          'th play (white dot). Artists with fewer than ' + D.artist_dyn_n +
-          ' plays show only the first dot.'
+        dynamics: 'First ' + D.artist_dyn_n + ' listenings'
       },
       panes: { all: statsview, dynamics: artistsdyn },
       render: { all: renderStats, dynamics: renderArtistDyn }
