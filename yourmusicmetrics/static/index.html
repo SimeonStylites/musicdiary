@@ -85,15 +85,7 @@
     color: var(--green); font-weight: 700; font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
-  #skipbtn {
-    margin-top: 14px; width: 100%; padding: 12px;
-    border: 1px solid #444; border-radius: 24px;
-    background: transparent; color: var(--muted);
-    font-size: 14px; font-weight: 600; font-family: inherit; cursor: pointer;
-  }
-  #skipbtn:hover { color: #fff; border-color: #888; }
-</style>
-</head>
+</style></head>
 <body>
 <div class="card">
   <h1>Your Music Metrics</h1>
@@ -119,7 +111,6 @@
   <div id="bar"><div id="barfill"></div></div>
   <div id="racedate"></div>
   <div id="race"></div>
-  <button id="skipbtn" hidden>Skip ⏭</button>
   <div id="status"></div>
 </div>
 <script>
@@ -160,9 +151,8 @@
   const RACE_DUR = 120000; // ~2 min, пока идёт обработка
   const race = document.getElementById('race');
   const racedate = document.getElementById('racedate');
-  const skipbtn = document.getElementById('skipbtn');
   let t0 = 0, tick = null, doneHtml = null;
-  let raceCtl = null, skipped = false, processed = 0;
+  let raceCtl = null, processed = 0;
 
   function setStage(name) {
     if (t0) {
@@ -257,7 +247,6 @@
 
     race.style.display = 'block';
     racedate.style.display = 'block';
-    skipbtn.hidden = false;
     step();
     timer = setInterval(step, FRAME_MS);
 
@@ -282,7 +271,7 @@
       return;
     }
     if (ev.stage === 'race') {
-      if (ev.frames && ev.frames.length && !raceCtl && !skipped) {
+      if (ev.frames && ev.frames.length && !raceCtl) {
         raceCtl = startRace(ev.frames);
         bar.style.display = 'none';
       }
@@ -296,18 +285,6 @@
     startTimer(ev.stage);
   }
 
-  skipbtn.addEventListener('click', () => {
-    skipped = true;
-    clearInterval(tick);
-    if (raceCtl) { raceCtl.stop(); raceCtl = null; }
-    race.style.display = 'none';
-    racedate.style.display = 'none';
-    skipbtn.hidden = true;
-    bar.style.display = 'block';
-    barfill.style.width = '60%';
-    status.textContent = 'Processing…';
-  });
-
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!selected.length) return;
@@ -319,9 +296,7 @@
     race.style.display = 'none';
     racedate.style.display = 'none';
     racedate.textContent = '';
-    skipbtn.hidden = true;
     raceCtl = null;
-    skipped = false;
     processed = 0;
     t0 = performance.now();
     doneHtml = null;
